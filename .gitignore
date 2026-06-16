@@ -1,0 +1,28 @@
+# Environment / secrets — never commit real credentials
+.env
+.env.local
+.env.*.local
+secrets/
+*.secret
+*.key
+*.pem
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+env/
+
+# IDE / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
