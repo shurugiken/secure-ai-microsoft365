@@ -1,7 +1,7 @@
 # Reference Architecture: Adding AI to Microsoft 365
 
-> **Audience:** Enterprise architects, security engineers, and IT leads evaluating AI integration with Microsoft 365.
-> **Scope:** Authentication models, integration layer, trust boundary enforcement, and enterprise-scale operational concerns.
+> **Audience:** Engineers and IT admins evaluating how to add AI to Microsoft 365 securely.
+> **Scope:** Authentication models, integration layer, trust boundary enforcement, and operational concerns.
 
 ---
 
@@ -12,7 +12,7 @@
 3. [Microsoft Graph as the Integration Layer](#3-microsoft-graph-as-the-integration-layer)
 4. [The Trust Boundary — Keeping the LLM Out of the Credential Plane](#4-the-trust-boundary)
 5. [Data Flow: A Typical Use Case](#5-data-flow-a-typical-use-case)
-6. [Enterprise-Scale Operational Concerns](#6-enterprise-scale-operational-concerns)
+6. [Operational Concerns](#6-operational-concerns)
 7. [Multi-Tenant Considerations](#7-multi-tenant-considerations)
 
 ---
@@ -191,7 +191,7 @@ User sees draft in Outlook for review and explicit send approval
 
 ---
 
-## 6. Enterprise-Scale Operational Concerns
+## 6. Operational Concerns
 
 ### 6.1 Throttling and Retry/Backoff (HTTP 429)
 

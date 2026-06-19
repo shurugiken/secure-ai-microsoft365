@@ -68,7 +68,7 @@
         -GraphPermission "Calendars.Read"
 
 .NOTES
-    Author  : [Your Name] — Security+ | Microsoft 365 | Entra ID
+    Author  : Kwashawn Warren — Security+ | Microsoft 365 | Entra ID
     Version : 1.0.0
     Ref     : https://learn.microsoft.com/graph/auth-v2-service
               https://learn.microsoft.com/powershell/microsoftgraph/app-only

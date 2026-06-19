@@ -1,6 +1,6 @@
 # secure-ai-microsoft365
 
-**Add AI to Microsoft 365 the right way — least-privilege, auditable, and production-ready.**
+**Add AI to Microsoft 365 the right way — least-privilege, auditable, and security-first.**
 
 ---
 
