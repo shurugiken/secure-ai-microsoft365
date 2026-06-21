@@ -82,6 +82,65 @@ flowchart TD
 
 ---
 
+## Reference architecture
+
+The diagram above shows the **runtime credential flow**. This section drills into the **authorization chain** — how an app or agent goes from "registered in Entra ID" to "allowed to read exactly one mailbox," and where every step lands in the audit trail. It mirrors the real steps in `examples/Register-LeastPrivilegeApp.ps1` and the scoping in `examples/email_triage_assistant.py`.
+
+```mermaid
+flowchart TD
+    APP["App / Agent<br/>(app-only client-credentials)<br/>MSAL ConfidentialClientApplication"]
+
+    subgraph ENTRA ["Microsoft Entra ID"]
+        REG["App Registration<br/>SignInAudience: AzureADMyOrg (single-tenant)<br/>RequiredResourceAccess: Mail.Read (Type=Role)"]
+        SP["Enterprise Application<br/>(service principal)"]
+        CONSENT["Admin consent<br/>New-MgServicePrincipalAppRoleAssignment<br/>(Global Admin / Privileged Role Admin)"]
+        TOKEN["Token endpoint<br/>/oauth2/v2.0/token<br/>scope: graph.microsoft.com/.default<br/>roles claim = Mail.Read only"]
+    end
+
+    subgraph GRAPH ["Microsoft Graph API (v1.0)"]
+        GW["GET /users/{upn}/messages<br/>$select,$top,$orderby — least-data"]
+        RBAC["Exchange RBAC for Applications<br/>New-ServicePrincipalRoleAssignment<br/>scoped to one mailbox / security group"]
+    end
+
+    subgraph M365 ["Microsoft 365 Data"]
+        MBX["Scoped mailbox only<br/>(NOT every mailbox in the tenant)"]
+    end
+
+    subgraph AUDIT ["Auditing & Logging"]
+        SIGNIN["Entra sign-in logs<br/>(token issuance + Conditional Access result)"]
+        UAL["Microsoft Purview Unified Audit Log<br/>MailItemsAccessed / ConsentToApp"]
+        SIEM["SIEM / Alerting<br/>(Microsoft Sentinel, Splunk, Elastic)"]
+    end
+
+    APP -->|"1 declares scope"| REG
+    REG --> SP
+    SP -->|"2 grant"| CONSENT
+    APP -->|"3 acquire token"| TOKEN
+    TOKEN -->|"OAuth 2.0 access token (roles=Mail.Read)"| GW
+    GW -->|"4 enforced by"| RBAC
+    RBAC -->|"read-only, scoped"| MBX
+
+    CONSENT -.->|ConsentToApp event| UAL
+    TOKEN -.->|every issuance| SIGNIN
+    GW -.->|"MailItemsAccessed event"| UAL
+    SIGNIN -.-> SIEM
+    UAL -.-> SIEM
+```
+
+**How each step maps to the code in this repo:**
+
+| Step | What happens | Where it lives |
+|---|---|---|
+| 1. Declare scope | App registration is created with `RequiredResourceAccess` containing **only** the `Mail.Read` app role (`Type = 'Role'`), `SignInAudience = AzureADMyOrg` | `Register-LeastPrivilegeApp.ps1` (resolves the role ID live from the Graph service principal — no hardcoded GUIDs) |
+| 2. Admin consent | The app role is assigned to the app's own service principal via `New-MgServicePrincipalAppRoleAssignment` — application permissions always require admin consent | `Register-LeastPrivilegeApp.ps1`, step `[5/6]` |
+| 3. Acquire token | MSAL client-credentials flow requests `https://graph.microsoft.com/.default`; the issued token's `roles` claim contains only `Mail.Read` | `email_triage_assistant.py` → `acquire_token()` |
+| 4. Call Graph, scoped | `GET /users/{upn}/messages` with `$select`/`$top`; Exchange **RBAC for Applications** restricts the app to a single mailbox or security group so a tenant-wide permission can't read every mailbox | `email_triage_assistant.py` → `list_recent_messages()`; scoping commands in `docs/security.md` §2 |
+| Audit path | Token issuance is recorded in Entra **sign-in logs** (with the Conditional Access result); `ConsentToApp` and `MailItemsAccessed` land in the **Purview Unified Audit Log**; both feed a SIEM for alerting | `docs/security.md` §4 |
+
+> The dotted lines are the audit trail. Every consequential event — consent granted, token issued, mail read — is independently recorded outside the app, so the app can never be the only witness to its own actions.
+
+---
+
 ## Repo Map
 
 ```
