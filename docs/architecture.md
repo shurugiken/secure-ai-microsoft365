@@ -19,13 +19,13 @@
 
 ## 1. Core Design Principles
 
-Three rules drive every decision in this architecture:
+These principles guide a production deployment. The examples cover parts of this design.
 
 | Principle | What it means here |
 |---|---|
-| **Least privilege** | The application registration holds only the permissions it actively needs. Permissions are reviewed and trimmed on a scheduled cadence. |
-| **Secrets never in code** | Client secrets, certificates, and connection strings live in Azure Key Vault. Application code retrieves them at runtime via managed identity. No credential appears in source, configuration files, or environment variables checked into source control. |
-| **Full auditability** | Every Microsoft Graph call is traceable to a specific service principal, user context, and timestamp in Microsoft Entra sign-in logs and the Microsoft 365 unified audit log. AI-initiated actions are no exception. |
+| **Least privilege** | Grant only the permissions the workload needs. Check permissions regularly and remove grants the workload no longer needs. |
+| **Secrets never in code** | Store production credentials in Azure Key Vault and retrieve them at runtime through managed identity. The Python example reads secrets from environment variables. Keep real credentials out of source control. |
+| **Full auditability** | Use Microsoft Entra sign-in logs and the Microsoft 365 Unified Audit Log to trace activity. Add application logging for requests and decisions that need to be traced. |
 
 ---
 
@@ -122,9 +122,9 @@ This is the most important architectural constraint in this design. It protects 
 
 **What the LLM cannot do:** Hold or request an access token, call Graph directly, or bypass the orchestration layer's validation logic.
 
-**What the orchestration layer must do:**
+**What a production orchestration layer must do:**
 1. Validate the LLM's output against an allowlist of permitted actions before executing anything.
-2. Retrieve credentials from Azure Key Vault using a managed identity — never from environment variables or configuration files.
+2. Retrieve credentials from Azure Key Vault using a managed identity.
 3. Acquire the appropriate token (delegated or application) from Microsoft Entra ID.
 4. Call Microsoft Graph with that token.
 5. Return only the fields the LLM needs for the next reasoning step — do not pass raw Graph responses back in full.
@@ -135,7 +135,8 @@ This is the most important architectural constraint in this design. It protects 
 
 ## 5. Data Flow: A Typical Use Case
 
-**Scenario:** An AI assistant that reads a user's unread emails and drafts replies.
+**Scenario:** A delegated integration reads a user's unread emails and creates drafts in Outlook.
+The Python example uses app credentials and prints suggested replies locally.
 
 ```
 User (browser/Teams)

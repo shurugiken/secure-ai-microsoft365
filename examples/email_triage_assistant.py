@@ -12,11 +12,11 @@ Security design summary
 * Permission: Mail.Read (application) — the narrowest scope that lets us list
   and read messages. Mail.Send is NOT requested; the app is structurally
   incapable of sending email.
-* Mailbox access is scoped via an Exchange ApplicationAccessPolicy
-  (RestrictAccess) so the app can only reach the specific mailbox configured by
-  the admin — not every mailbox in the tenant. See the admin setup block below.
-* The client secret is read from an environment variable or Azure Key Vault at
-  runtime — never hardcoded. The placeholder pattern is enforced via assertion.
+* Until an admin runs the setup block below, the app can read every mailbox in
+  the tenant. The Exchange ApplicationAccessPolicy (RestrictAccess) in that
+  block limits it to the mailboxes in one group.
+* The client secret is read from an environment variable at runtime, never
+  hardcoded. get_secret_from_keyvault() is a placeholder to fill in.
 * Graph 429 throttling is handled by honouring the Retry-After header before
   retrying, with an exponential-backoff fallback per Microsoft's guidance:
   https://learn.microsoft.com/graph/throttling
@@ -43,8 +43,8 @@ Admin setup (run once, Exchange Online PowerShell)
     # Verify:
     Test-ApplicationAccessPolicy -AppId $appId -Identity $upn
 
-NOTE: ApplicationAccessPolicy (legacy) will eventually migrate to Role Based
-Access Control for Applications (RBAC for Apps). The pattern is equivalent.
+Application Access Policies scope the Entra grant. To migrate to Exchange RBAC
+for Applications, remove the overlapping Entra grant because the grants add together.
 See: https://learn.microsoft.com/exchange/permissions-exo/application-rbac
 
 Dependencies
@@ -131,8 +131,8 @@ def get_secret_from_keyvault(secret_name: str) -> str:
         )
         return client.get_secret(secret_name).value
 
-    Using a managed identity means no secret is ever stored anywhere —
-    the VM/container identity itself is the credential.
+    A managed identity authenticates to Key Vault without a separate
+    Key Vault credential.
     """
     # Fall back to environment variable for local dev convenience.
     env_map = {
@@ -288,7 +288,7 @@ class TriageResult:
     received: str
     sender: str
     category: str        # e.g. "Action Required", "FYI", "Meeting", "Junk/Noise"
-    urgency: str         # "High", "Medium", "Low"
+    urgency: str         # "High", "Medium", "Low", "Needs review"
     summary: str
     suggested_reply: str = ""
     reasoning: str = ""
@@ -355,13 +355,13 @@ def triage_message(client: anthropic.Anthropic, msg: dict) -> TriageResult:
     """)
 
     response = client.messages.create(
-        model="claude-sonnet-4-5",        # swap model here as needed
-        max_tokens=512,
+        model="claude-sonnet-5-5",        # swap model here as needed
+        max_tokens=4096,
         system=system_prompt,
         messages=[{"role": "user", "content": user_message}],
     )
 
-    raw = response.content[0].text if response.content else ""
+    raw = "\n".join(block.text for block in response.content if block.type == "text")
     parsed = _parse_triage_response(raw)
 
     return TriageResult(
@@ -369,8 +369,8 @@ def triage_message(client: anthropic.Anthropic, msg: dict) -> TriageResult:
         subject=subject,
         received=received,
         sender=sender,
-        category=parsed.get("CATEGORY", "Other"),
-        urgency=parsed.get("URGENCY", "Low"),
+        category=parsed.get("CATEGORY") or "Needs review",
+        urgency=parsed.get("URGENCY") or "Needs review",
         summary=parsed.get("SUMMARY", ""),
         suggested_reply=parsed.get("SUGGESTED_REPLY", ""),
         reasoning=parsed.get("REASONING", ""),
@@ -394,7 +394,7 @@ def _parse_triage_response(text: str) -> dict[str, str]:
                 current_lines = [line[len(key) + 1:].strip()]
                 break
         else:
-            if current_key:
+            if current_key and current_key not in ("CATEGORY", "URGENCY"):
                 current_lines.append(line.strip())
 
     if current_key:
@@ -419,10 +419,10 @@ def print_triage_report(results: list[TriageResult]) -> None:
     print(f"  EMAIL TRIAGE REPORT — {len(results)} messages analysed")
     print(divider)
 
-    # Surface urgent items first
+    # Surface unknown urgency first, then sort by urgency.
     sorted_results = sorted(
         results,
-        key=lambda r: {"High": 0, "Medium": 1, "Low": 2}.get(r.urgency, 3),
+        key=lambda r: {"High": 0, "Medium": 1, "Low": 2}.get(r.urgency, -1),
     )
 
     for i, r in enumerate(sorted_results, start=1):
@@ -459,7 +459,7 @@ def main() -> None:
         "Set the MAILBOX_UPN environment variable to a real mailbox UPN."
     )
 
-    # Retrieve secrets from Key Vault (or env var fallback for local dev)
+    # Read secrets from environment variables.
     client_secret = get_secret_from_keyvault("graph-client-secret")
     anthropic_key = get_secret_from_keyvault("anthropic-api-key")
 
@@ -485,13 +485,12 @@ def main() -> None:
     # Triage each message
     results: list[TriageResult] = []
     for idx, msg in enumerate(messages, start=1):
-        subject = msg.get("subject", "(no subject)")
-        log.info("Triaging message %d/%d: %s", idx, len(messages), subject)
+        log.info("Triaging message %d", idx)
         try:
             result = triage_message(ai_client, msg)
             results.append(result)
         except Exception as exc:  # noqa: BLE001
-            log.error("Failed to triage message '%s': %s", subject, exc)
+            log.error("Failed to triage message %d: %s", idx, type(exc).__name__)
 
     # Print report (suggested replies included but NOT sent)
     print_triage_report(results)

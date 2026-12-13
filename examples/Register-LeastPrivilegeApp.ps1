@@ -26,11 +26,10 @@
 
     EXCHANGE MAILBOX SCOPING
     ------------------------
-    For Mail.* or Calendar.* permissions, admin consent alone is not enough — the
-    app can read every mailbox in the tenant by default. See the commented block at
-    the bottom of this file for the New-ApplicationAccessPolicy (legacy) and the
-    modern App RBAC (New-ServicePrincipalRoleAssignment via EXO PowerShell v3)
-    commands that restrict access to a single mailbox or mail-enabled security group.
+    Entra application grants and Exchange RBAC grants add together. For Mail.* or
+    Calendar.* permissions, remove the tenant-wide Entra grant to enforce an
+    Exchange RBAC scope. Use an Application Access Policy to limit a retained
+    Entra grant. See the mailbox scoping commands below.
 
     PREREQUISITES
     -------------
@@ -219,7 +218,8 @@ NEXT STEPS
                  -PasswordCredential @{ DisplayName = 'InitialSecret-$(Get-Date -Format yyyyMMdd)' }
      # Write `$secret.SecretText to Key Vault immediately; it is not retrievable later.
 
-2. SCOPE TO SPECIFIC MAILBOXES (Mail.* / Calendar.* only) — see comments below.
+2. SCOPE MAILBOX ACCESS. For Exchange RBAC, remove the tenant-wide Entra grant.
+   To keep the Entra grant, limit it with an Application Access Policy. See below.
 
 3. AUDIT — verify in Entra admin center:
    https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationMenuBlade/~/CallAnAPI/appId/$($appRegistration.AppId)
@@ -243,35 +243,56 @@ NEXT STEPS
 # Ref: https://learn.microsoft.com/exchange/permissions-exo/application-rbac
 # ─────────────────────────────────────────────────────────────────────────────
 #
+# Use the Enterprise Application service principal object ID for $appSpId.
+# This example scopes Mail.Read to the mailbox with alias 'notifications'.
+# Choose a unique scope name. For another permission, use the matching Exchange
+# role and Entra app role in the commands below.
+# $appSpId = '<SERVICE_PRINCIPAL_OBJECT_ID>'
+# $appId = '<CLIENT_ID>'
 # Connect-ExchangeOnline -UserPrincipalName admin@contoso.onmicrosoft.com
+# New-ServicePrincipal -AppId $appId -ObjectId $appSpId -ErrorAction Stop
+# New-ManagementScope -Name 'MailReaderScope' `
+#     -RecipientRestrictionFilter { Alias -eq 'notifications' } -ErrorAction Stop
+# New-ManagementRoleAssignment -Role 'Application Mail.Read' -App $appSpId `
+#     -CustomResourceScope 'MailReaderScope' -ErrorAction Stop
 #
-# # Create a custom scope limited to one mailbox (or a mail-enabled security group):
-# New-ServicePrincipalRoleAssignment `
-#     -Identity    '<SERVICE_PRINCIPAL_OBJECT_ID>' `
-#     -Role        'Application Mail.Read' `
-#     -Resource    'jdoe@contoso.com'          # or the SMTP address of the group
+# # After the Exchange commands succeed, remove the tenant-wide Entra grant for Mail.Read.
+# Connect-MgGraph -Scopes 'Application.Read.All', 'AppRoleAssignment.ReadWrite.All'
+# $graph = Get-MgServicePrincipal -Filter "appId eq '00000003-0000-0000-c000-000000000000'"
+# $role = $graph.AppRoles | Where-Object {
+#     $_.Value -eq 'Mail.Read' -and $_.AllowedMemberTypes -contains 'Application'
+# }
+# Get-MgServicePrincipalAppRoleAssignment -ServicePrincipalId $appSpId -All |
+#     Where-Object { $_.ResourceId -eq $graph.Id -and $_.AppRoleId -eq $role.Id } |
+#     ForEach-Object {
+#         Remove-MgServicePrincipalAppRoleAssignment -ServicePrincipalId $appSpId `
+#             -AppRoleAssignmentId $_.Id -ErrorAction Stop
+#     }
 #
-# # Verify:
-# Get-ServicePrincipalRoleAssignment -Identity '<SERVICE_PRINCIPAL_OBJECT_ID>'
+# # Expect InScope True for notifications and False for other.
+# Test-ServicePrincipalAuthorization -Identity $appSpId -Resource 'notifications@contoso.com'
+# Test-ServicePrincipalAuthorization -Identity $appSpId -Resource 'other@contoso.com'
+#
+# Test-ServicePrincipalAuthorization ignores Entra grants. Check the Entra app role
+# assignments too, then verify with a fresh app token after changes propagate.
 #
 # ─────────────────────────────────────────────────────────────────────────────
 # OPTION B: Application Access Policy (LEGACY — still works, deprecation pending)
 # Ref: https://learn.microsoft.com/exchange/permissions-exo/application-access-policies
-# NOTE: Microsoft recommends migrating new configs to App RBAC (Option A).
+# Use this policy to limit mailbox access when you retain the Entra grant.
 # ─────────────────────────────────────────────────────────────────────────────
 #
 # Connect-ExchangeOnline -UserPrincipalName admin@contoso.onmicrosoft.com
 #
-# # Restrict the app to a single mailbox or a mail-enabled security group:
+# # Add the allowed mailboxes to a mail-enabled security group and scope the policy.
 # New-ApplicationAccessPolicy `
 #     -AccessRight        RestrictAccess `
 #     -AppId              '<CLIENT_ID>' `
-#     -PolicyScopeGroupId 'jdoe@contoso.com'   # single mailbox UPN or SMTP, OR
-#                                               # 'mailreaders-sg@contoso.com' for a group
-#     -Description        'Restrict Contoso-MailReader-Prod to jdoe only'
+#     -PolicyScopeGroupId 'app-mailbox-scope@contoso.com' `
+#     -Description        'Restrict the app to the notification mailbox group'
 #
-# # Test (should return Approved for jdoe, Denied for any other mailbox):
-# Test-ApplicationAccessPolicy -AppId '<CLIENT_ID>' -Identity 'jdoe@contoso.com'
+# # Expect Granted for a group member and Denied for a mailbox outside the group.
+# Test-ApplicationAccessPolicy -AppId '<CLIENT_ID>' -Identity 'notifications@contoso.com'
 # Test-ApplicationAccessPolicy -AppId '<CLIENT_ID>' -Identity 'other@contoso.com'
 #
 # # View all policies for this app:
@@ -279,8 +300,7 @@ NEXT STEPS
 #
 # ─────────────────────────────────────────────────────────────────────────────
 # WHY THIS MATTERS
-# A Graph application permission like Mail.Read is tenant-wide by default.
-# New-ApplicationAccessPolicy / App RBAC is the ONLY supported mechanism to
-# enforce mailbox-level least privilege for app-only (daemon) workloads.
-# Skipping this step means a compromised credential exposes all mailboxes.
+# Exchange RBAC and Entra grants add together. Remove all overlapping tenant-wide
+# Entra grants for an Exchange RBAC scope to take effect, or limit the retained
+# Entra grant with an Application Access Policy.
 # ─────────────────────────────────────────────────────────────────────────────

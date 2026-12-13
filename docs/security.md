@@ -1,8 +1,7 @@
 # Security Architecture
 
-This document explains the security controls applied throughout this repository. Every pattern here is
-designed to be auditable, least-privilege, and repeatable across any Microsoft 365 tenant — not just
-the examples shown in the code.
+This document covers the security controls to set up around the examples in this repository. The
+scripts do not set them up for you. The patterns apply to any Microsoft 365 tenant.
 
 ---
 
@@ -96,40 +95,54 @@ organization's email.
 
 ### Solution A: Exchange Online RBAC for Applications (current approach)
 
-Microsoft replaced Application Access Policies with **Role Based Access Control for Applications**
-in Exchange Online. This is the current, supported mechanism.
+Exchange RBAC for Applications is the current approach. Exchange RBAC and Entra grants add
+together. To enforce the Exchange scope, you must remove the tenant-wide Entra grant and any
+other Entra grant that covers the same mailbox access. If you keep the Entra grant, use an
+Application Access Policy to limit it (Solution B).
 
-The approach creates a scoped management role assignment so the app's service principal can only
-access a specific mailbox or mail-enabled security group.
+Use the Enterprise Application service principal object ID for `$appSpId` and the application
+(client) ID for `$appId`. This example scopes `Mail.Read` to the mailbox with alias `notifications`.
+Choose a unique scope name for your deployment. For a different permission, use the matching
+Exchange role and Entra app role in the commands below.
 
 ```powershell
-# Step 1 — Connect to Exchange Online
+$appSpId = '<SERVICE_PRINCIPAL_OBJECT_ID>'
+$appId = '<CLIENT_ID>'
 Connect-ExchangeOnline -UserPrincipalName admin@contoso.onmicrosoft.com
+New-ServicePrincipal -AppId $appId -ObjectId $appSpId -ErrorAction Stop
+New-ManagementScope -Name 'MailReaderScope' `
+    -RecipientRestrictionFilter { Alias -eq 'notifications' } -ErrorAction Stop
+New-ManagementRoleAssignment -Role 'Application Mail.Read' -App $appSpId `
+    -CustomResourceScope 'MailReaderScope' -ErrorAction Stop
 
-# Step 2 — Register the Entra service principal in Exchange Online
-# ObjectId = the Enterprise Application (service principal) object ID from Entra
-New-ServicePrincipal -AppId "<CLIENT_ID>" `
-    -ObjectId "<SERVICE_PRINCIPAL_OBJECT_ID>" `
-    -DisplayName "Contoso Mail Reader SP"
+# After the Exchange commands succeed, remove the tenant-wide Entra grant for Mail.Read.
+Connect-MgGraph -Scopes 'Application.Read.All', 'AppRoleAssignment.ReadWrite.All'
+$graph = Get-MgServicePrincipal -Filter "appId eq '00000003-0000-0000-c000-000000000000'"
+$role = $graph.AppRoles | Where-Object {
+    $_.Value -eq 'Mail.Read' -and $_.AllowedMemberTypes -contains 'Application'
+}
+Get-MgServicePrincipalAppRoleAssignment -ServicePrincipalId $appSpId -All |
+    Where-Object { $_.ResourceId -eq $graph.Id -and $_.AppRoleId -eq $role.Id } |
+    ForEach-Object {
+        Remove-MgServicePrincipalAppRoleAssignment -ServicePrincipalId $appSpId `
+            -AppRoleAssignmentId $_.Id -ErrorAction Stop
+    }
 
-# Step 3 — Create a management scope limited to one mailbox or a security group
-New-ManagementScope -Name "MailReaderScope" `
-    -RecipientRestrictionFilter { Alias -eq "notifications" }
-
-# Step 4 — Assign the role to the service principal within that scope
-New-ManagementRoleAssignment `
-    -Role "Application Mail.Read" `
-    -App "<CLIENT_ID>" `
-    -CustomResourceScope "MailReaderScope"
+# Expect InScope True for notifications and False for other.
+Test-ServicePrincipalAuthorization -Identity $appSpId -Resource 'notifications@contoso.com'
+Test-ServicePrincipalAuthorization -Identity $appSpId -Resource 'other@contoso.com'
 ```
+
+`Test-ServicePrincipalAuthorization` ignores Entra grants. Check the Entra app role assignments
+as well, then verify access to both mailboxes with a fresh app token after permission changes
+have propagated.
 
 Reference: [Role Based Access Control for Applications in Exchange Online](https://learn.microsoft.com/en-us/exchange/permissions-exo/application-rbac)
 
 ### Solution B: ApplicationAccessPolicy (legacy — still functional, migration required eventually)
 
 `New-ApplicationAccessPolicy` is supported but is being replaced by RBAC for Applications.
-New deployments should prefer Solution A. Existing policies will require migration when the legacy
-feature is deprecated.
+Use this policy to limit mailbox access when you retain the Entra application grant.
 
 ```powershell
 # Restrict an app to members of a mail-enabled security group
@@ -154,7 +167,7 @@ Reference: [New-ApplicationAccessPolicy](https://learn.microsoft.com/en-us/power
 ### Test your scope before going to production
 
 ```powershell
-# Should return "Granted"
+# Run these checks for Solution B. Expect Granted for a group member.
 Test-ApplicationAccessPolicy -AppId "<CLIENT_ID>" `
     -Identity "notifications@contoso.onmicrosoft.com"
 
@@ -179,6 +192,8 @@ The following are unacceptable:
 
 This repository uses placeholder values everywhere a secret would appear:
 `<CLIENT_ID>`, `<TENANT_ID>`, `<CLIENT_SECRET>`, `<VAULT_URI>`.
+The triage example reads secrets from environment variables. The examples below show how to
+set up managed identity or Key Vault for a deployment.
 
 ### Tier 1 — Managed Identity (preferred: no secret exists at all)
 
@@ -379,6 +394,8 @@ Reference: [Microsoft Purview data security for Microsoft 365 Copilot](https://l
 
 ### Code-level controls
 
+Use these snippets as a starting point when adding label checks and redaction to an integration.
+
 ```python
 BLOCKED_SENSITIVITY_LABELS = {"Highly Confidential", "CUI", "Restricted"}
 
@@ -399,9 +416,9 @@ def redact_pii(text: str) -> str:
 
 ## 6. NIST SP 800-171 / CMMC Control-Family Mapping
 
-The controls in this repository map to four key control families in NIST SP 800-171 Rev. 3
-and CMMC Level 2. This section provides a generic mapping — apply it to your own System
-Security Plan (SSP) and Plan of Action & Milestones (POA&M).
+The recommendations in this guide map to four control families in NIST SP 800-171 Rev. 3 and
+CMMC Level 2. Running the examples does not satisfy a control. This section provides a generic
+mapping. Apply it to your own System Security Plan (SSP) and Plan of Action & Milestones (POA&M).
 
 > CMMC Level 2 requires assessment against all 110 practices in NIST SP 800-171 Rev. 2.
 > NIST SP 800-171 Rev. 3 was finalized May 14, 2024. Verify which revision applies to your
@@ -409,36 +426,36 @@ Security Plan (SSP) and Plan of Action & Milestones (POA&M).
 
 ### 3.1 — Access Control (AC)
 
-| NIST control | Control description | How this repo addresses it |
+| NIST control | Control description | What this guide recommends |
 |---|---|---|
-| 3.1.1 | Limit system access to authorized users and processes | App registrations are scoped to minimum permissions; RBAC for Applications restricts mailbox access to explicit scope groups |
+| 3.1.1 | Limit system access to authorized users and processes | Minimum app permissions and either scoped Exchange RBAC after removal of overlapping Entra grants or an Application Access Policy for the retained grant |
 | 3.1.2 | Limit system access to the types of transactions and functions authorized users are permitted to execute | Delegated vs. application permission choice documented; `Mail.Read` not `Mail.ReadWrite.All` |
-| 3.1.3 | Control the flow of CUI in accordance with approved authorizations | Sensitivity label checks in code gate whether content flows to external AI; DLP policies enforce at the platform layer |
-| 3.1.5 | Employ the principle of least privilege | Enforced at every layer: Graph permissions, RBAC scope, Key Vault access policies, Conditional Access |
+| 3.1.3 | Control the flow of CUI in accordance with approved authorizations | Add a sensitivity label check before content goes to an external AI service. Section 5 has a starting point, and the Python example does not include one. Enforce it with DLP policies at the platform layer. |
+| 3.1.5 | Employ the principle of least privilege | Apply it at every layer: Graph permissions, RBAC scope, Key Vault access policies, Conditional Access |
 
 ### 3.3 — Audit and Accountability (AU)
 
-| NIST control | Control description | How this repo addresses it |
+| NIST control | Control description | What this guide recommends |
 |---|---|---|
-| 3.3.1 | Create and retain system audit logs to enable monitoring, analysis, investigation, and reporting | Unified Audit Log enabled; sign-in logs retained; `Search-UnifiedAuditLog` examples provided |
-| 3.3.2 | Ensure the actions of individual users can be uniquely traced to those users | Service principal identity tied to all Graph API calls; `MailItemsAccessed` audit events capture per-item access |
+| 3.3.1 | Create and retain system audit logs to enable monitoring, analysis, investigation, and reporting | Turn on the Unified Audit Log and retain the sign-in logs. Section 4 has the search commands. |
+| 3.3.2 | Ensure the actions of individual users can be uniquely traced to those users | Use the service principal identity and `MailItemsAccessed` events to trace app mailbox access. |
 
 ### 3.5 — Identification and Authentication (IA)
 
-| NIST control | Control description | How this repo addresses it |
+| NIST control | Control description | What this guide recommends |
 |---|---|---|
 | 3.5.1 | Identify system users, processes, and devices | Entra app registration provides a unique, auditable identity for the application; managed identity eliminates shared credentials |
-| 3.5.2 | Authenticate the identities of users, processes, or devices before allowing access | OAuth 2.0 client credentials flow with certificate or managed identity; MFA enforced via Conditional Access for delegated flows |
-| 3.5.3 | Use multi-factor authentication for local and network access to privileged accounts | Conditional Access policy requiring MFA applied to all interactive sign-ins to the application |
-| 3.5.10 | Store and transmit only cryptographically-protected passwords | Secrets stored in Azure Key Vault (AES-256 at rest, TLS 1.2+ in transit); plaintext secrets never in code |
+| 3.5.2 | Authenticate the identities of users, processes, or devices before allowing access | Use a certificate or managed identity for app authentication. Require MFA through Conditional Access for delegated flows. |
+| 3.5.3 | Use multi-factor authentication for local and network access to privileged accounts | Require MFA for interactive sign-ins through Conditional Access. |
+| 3.5.10 | Store and transmit only cryptographically-protected passwords | Store deployment secrets in Azure Key Vault (AES-256 at rest, TLS 1.2+ in transit). Keep plaintext secrets out of code. |
 
 ### 3.13 — System and Communications Protection (SC)
 
-| NIST control | Control description | How this repo addresses it |
+| NIST control | Control description | What this guide recommends |
 |---|---|---|
-| 3.13.1 | Monitor, control, and protect communications at external boundaries | All Graph API traffic over HTTPS/TLS; Conditional Access restricts authentication to approved networks/locations |
-| 3.13.10 | Establish and manage cryptographic keys for cryptography employed in organizational systems | Azure Key Vault manages key lifecycle; rotation policies enforced; managed identity eliminates long-lived credential keys |
-| 3.13.15 | Protect the authenticity of communications sessions | OAuth 2.0 tokens are short-lived (1 hour default); refresh token rotation enforced; token audiences are scoped to the specific resource |
+| 3.13.1 | Monitor, control, and protect communications at external boundaries | Use HTTPS for Graph traffic. Configure Conditional Access to restrict authentication to approved networks or locations. |
+| 3.13.10 | Establish and manage cryptographic keys for cryptography employed in organizational systems | Manage the key lifecycle with Azure Key Vault and configure rotation. Use managed identity to avoid long-lived credential keys. |
+| 3.13.15 | Protect the authenticity of communications sessions | Use short-lived OAuth 2.0 tokens scoped to the target resource. Configure refresh token handling for delegated flows. |
 
 ---
 
@@ -448,8 +465,8 @@ Before deploying any application in this repository to a production tenant:
 
 - [ ] App registration requests only the minimum Graph permissions required — no `*.All` unless
       documented and justified
-- [ ] Application permissions are scoped using RBAC for Applications or ApplicationAccessPolicy
-      to prevent tenant-wide mailbox access
+- [ ] Exchange RBAC scopes mailbox access after overlapping Entra grants are removed, or an
+      Application Access Policy limits the retained Entra grant
 - [ ] No secrets in code, `.env` files, or version control — managed identity or Key Vault only
 - [ ] Key Vault secrets have expiration dates and rotation alerts configured
 - [ ] Conditional Access policy applied to the Enterprise Application
